@@ -2,7 +2,7 @@
 # One image: the API serves the built React app. Multi-stage so build tools never reach production.
 
 # ---- 1. Frontend: build the React app ----
-FROM node:22-alpine AS web
+FROM node:25-alpine AS web
 WORKDIR /web
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -10,7 +10,7 @@ COPY frontend/ ./
 RUN npx vite build
 
 # ---- 2. Backend: compile TypeScript ----
-FROM node:22-alpine AS api-build
+FROM node:25-alpine AS api-build
 WORKDIR /api
 COPY backend/package.json backend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -19,13 +19,13 @@ COPY backend/src ./src
 RUN npm run build
 
 # ---- 3. Backend production dependencies only ----
-FROM node:22-alpine AS api-deps
+FROM node:25-alpine AS api-deps
 WORKDIR /api
 COPY backend/package.json backend/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 
 # ---- 4. Runtime: small, non-root ----
-FROM node:22-alpine
+FROM node:25-alpine
 ARG APP_VERSION=dev
 ENV NODE_ENV=production \
     PORT=3000 \
