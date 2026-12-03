@@ -1,0 +1,111 @@
+# Deploy — runs after a successful Release (or by hand, to redeploy or roll back to any released version).
+# The `production` environment requires approval (set it up in Settings → Environments), so nothing ships unreviewed.
+#   1. checks the image exists in ECR,
+#   2. takes the latest task definition (shaped by Terraform) and swaps in the new image,
+#   3. rolls it out on ECS and waits; ECS's circuit breaker rolls back by itself if new tasks fail health checks,
+#   4. smoke-tests the live site, checking it now runs the new version,
+#   5. if the smoke test fails, puts the previous task definition back.
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to deploy, e.g. 0.1.0 (any version already released to ECR — this is also how you roll back)
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false # never interrupt a deploy half-way
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: production
+      url: ${{ vars.APP_URL }}
+    env:
+      CLUSTER: ${{ vars.ECS_CLUSTER }}
+      SERVICE: ${{ vars.ECS_SERVICE }}
+      FAMILY: ${{ vars.ECS_TASK_FAMILY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Which version?
+        id: v
+        env:
+          INPUT: ${{ github.event.inputs.version || github.event.workflow_run.head_branch }}
+        run: |
+          VERSION="${INPUT#v}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::'$INPUT' is not a version like 0.1.0"; exit 1; fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Deploying **$VERSION**" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Check the image exists
+        run: aws ecr describe-images --repository-name "${{ vars.ECR_REPOSITORY }}" --image-ids imageTag="${{ steps.v.outputs.version }}" --query 'imageDetails[0].imagePushedAt' --output text
+
+      - name: Remember what is running now (for rollback)
+        id: before
+        run: |
+          PREV=$(aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" --query 'services[0].taskDefinition' --output text)
+          PREV_IMAGE=$(aws ecs describe-task-definition --task-definition "$PREV" --query 'taskDefinition.containerDefinitions[0].image' --output text)
+          echo "task_definition=$PREV" >> "$GITHUB_OUTPUT"
+          echo "image=$PREV_IMAGE" >> "$GITHUB_OUTPUT"
+          echo "Previously running: \`$PREV_IMAGE\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Download the latest task definition (Terraform's settings)
+        run: aws ecs describe-task-definition --task-definition "$FAMILY" --query taskDefinition > task-definition.json
+
+      - id: render
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: task-definition.json
+          container-name: app
+          image: ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}:${{ steps.v.outputs.version }}
+
+      - name: Roll out on ECS and wait until stable
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.render.outputs.task-definition }}
+          cluster: ${{ env.CLUSTER }}
+          service: ${{ env.SERVICE }}
+          desired-count: ${{ vars.ECS_DESIRED_COUNT || '1' }}
+          wait-for-service-stability: true
+          wait-for-minutes: 15
+
+      - name: Smoke test the live site
+        env:
+          BASE_URL: ${{ vars.APP_URL }}
+          EXPECTED_VERSION: ${{ steps.v.outputs.version }}
+        run: ./scripts/smoke-test.sh
+
+      - name: Roll back to the previous version
+        if: failure() && steps.before.outputs.task_definition != '' && !contains(steps.before.outputs.image, 'not-deployed-yet')
+        run: |
+          echo "::warning::Deploy failed — rolling back to ${{ steps.before.outputs.task_definition }}"
+          aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "${{ steps.before.outputs.task_definition }}" >/dev/null
+          aws ecs wait services-stable --cluster "$CLUSTER" --services "$SERVICE"
+          echo "Rolled back to \`${{ steps.before.outputs.image }}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Summary
+        if: success()
+        run: echo "✅ ${{ vars.APP_URL }} is running **${{ steps.v.outputs.version }}**" >> "$GITHUB_STEP_SUMMARY"

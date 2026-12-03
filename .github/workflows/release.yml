@@ -1,0 +1,89 @@
+# Release — push a tag like v0.1.0 and this workflow:
+#   1. checks the tag matches the version in both package.json files,
+#   2. runs the full CI again on exactly that commit,
+#   3. builds the image once and pushes it to Amazon ECR as <version> and sha-<commit> (tags are immutable),
+#   4. creates a GitHub Release with notes from the merged pull requests.
+# The Deploy workflow then starts automatically and waits for approval.
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Tag matches package versions
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          API=$(node -p "require('./backend/package.json').version")
+          WEB=$(node -p "require('./frontend/package.json').version")
+          echo "tag=$TAG backend=$API frontend=$WEB"
+          if [ "$TAG" != "$API" ] || [ "$TAG" != "$WEB" ]; then
+            echo "::error::Tag v$TAG does not match backend ($API) and frontend ($WEB). Run scripts/bump-version.sh $TAG first."
+            exit 1
+          fi
+          echo "version=$TAG" >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  image:
+    name: Build and push to ECR
+    needs: [version, ci]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write # lets GitHub prove to AWS who it is (OIDC) — no AWS keys stored anywhere
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - uses: docker/setup-buildx-action@v3
+      - id: push
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          docker buildx build --push \
+            --platform linux/amd64 \
+            --build-arg APP_VERSION="$VERSION" \
+            --tag "$IMAGE:$VERSION" \
+            --tag "$IMAGE:sha-${GITHUB_SHA::7}" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            .
+          echo "image=$IMAGE:$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Pushed **$IMAGE:$VERSION**" >> "$GITHUB_STEP_SUMMARY"
+
+  github-release:
+    name: GitHub Release
+    needs: [version, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ needs.image.outputs.image }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            --title "FollowUp Desk $GITHUB_REF_NAME" \
+            --notes "Image: \`$IMAGE\`. Deploy runs next and waits for approval. See CHANGELOG.md for details."

@@ -1,0 +1,55 @@
+# The whole system on your machine, built from the same Dockerfile that goes to AWS.
+#   docker compose up --build    → http://localhost:8080/support (customer) and /login (agent)
+#   docker compose down -v       → stop and delete the data
+# AI and email are simulated here (AI_PROVIDER=fake, MAIL_PROVIDER=fake); on AWS they're Bedrock and SES.
+name: followup-desk
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: followup
+      POSTGRES_PASSWORD: followup
+      POSTGRES_DB: followup
+    ports:
+      - "5432:5432"   # so `npm test` and `npm run dev` on your machine can use this database
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./scripts/create-test-db.sql:/docker-entrypoint-initdb.d/create-test-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U followup -d followup"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      args:
+        APP_VERSION: ${APP_VERSION:-local}
+    image: followup-desk:${APP_VERSION:-local}
+    ports:
+      - "8080:3000"
+    environment:
+      DATABASE_URL: postgres://followup:followup@db:5432/followup
+      AUTH_SECRET: local-compose-secret-change-me
+      ADMIN_EMAIL: admin@example.com
+      ADMIN_PASSWORD: admin-password-123
+      PUBLIC_BASE_URL: http://localhost:8080
+      AI_PROVIDER: fake
+      MAIL_PROVIDER: fake
+      MAIL_FROM: support@example.com
+      INBOUND_DOMAIN: example.com
+      WORKER_INTERVAL_SECONDS: "30"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/readyz >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  db-data:

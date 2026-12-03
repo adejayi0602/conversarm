@@ -1,0 +1,14 @@
+**/node_modules
+**/dist
+**/coverage
+**/*.log
+**/.env
+**/.env.*
+.git
+.github
+infra
+docs
+scripts
+backend/test
+frontend/src/**/*.test.ts
+frontend/src/**/*.test.tsx
