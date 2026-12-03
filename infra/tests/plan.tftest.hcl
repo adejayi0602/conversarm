@@ -99,12 +99,12 @@ run "minimal_setup_without_domain_or_email" {
     error_message = "The inference profile prefix should be stripped to get the base model."
   }
   assert {
-    condition     = strcontains(aws_ecs_task_definition.app.container_definitions, "\"MAIL_PROVIDER\",\"value\":\"fake\"")
+    condition     = local.container_env["MAIL_PROVIDER"] == "fake"
     error_message = "Without an email domain, the app should run with the fake mailer."
   }
   assert {
-    condition     = !strcontains(aws_ecs_task_definition.app.container_definitions, random_password.auth_secret.result)
-    error_message = "Secrets must come from Secrets Manager, never be written into the task definition."
+    condition     = length(setintersection(keys(local.container_env), toset(["AUTH_SECRET", "ADMIN_PASSWORD", "DB_PASSWORD"]))) == 0 && toset(local.container_secrets) == toset(["AUTH_SECRET", "ADMIN_PASSWORD", "DB_PASSWORD"])
+    error_message = "Secrets must come from Secrets Manager (container secrets), never be plain environment variables in the task definition."
   }
   assert {
     condition     = length(aws_cloudwatch_metric_alarm.this) >= 10
@@ -144,8 +144,8 @@ run "full_setup_with_domain_and_inbound_email" {
     error_message = "Inbound email must be delivered over HTTPS to the webhook."
   }
   assert {
-    condition     = strcontains(aws_ecs_task_definition.app.container_definitions, "\"MAIL_FROM\",\"value\":\"support@help.example.com\"")
-    error_message = "The app should send from support@<email_domain>."
+    condition     = local.container_env["MAIL_FROM"] == "support@help.example.com" && local.container_env["MAIL_PROVIDER"] == "ses"
+    error_message = "The app should send from support@<email_domain> through SES."
   }
   assert {
     condition     = local.bedrock_base_model == "anthropic.claude-sonnet-5-5"

@@ -87,7 +87,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Secrets and vulnerable dependencies (blocking)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scanners: secret,vuln
@@ -95,7 +95,7 @@ jobs:
           ignore-unfixed: true
           exit-code: '1'
       - name: Terraform and Dockerfile misconfigurations (report only — see docs/GUIDE.md, exercise 4)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: config
           severity: HIGH,CRITICAL
@@ -117,7 +117,7 @@ jobs:
       - name: Smoke test (customer chat through the real container)
         run: EXPECTED_VERSION="$APP_VERSION" ./scripts/smoke-test.sh
       - name: Scan the image (blocking on fixable critical vulnerabilities)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: followup-desk:${{ env.APP_VERSION }}
           severity: CRITICAL
