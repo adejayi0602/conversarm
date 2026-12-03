@@ -32,6 +32,9 @@ ENV NODE_ENV=production \
     APP_VERSION=${APP_VERSION} \
     STATIC_DIR=/app/public
 WORKDIR /app
+# The app runs with `node` only. Remove npm, npx and corepack: less to patch, and less for an attacker to use.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+           /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 COPY --from=api-deps /api/node_modules ./node_modules
 COPY --from=api-build /api/dist ./dist
 COPY backend/migrations ./migrations

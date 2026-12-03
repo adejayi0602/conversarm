@@ -39,21 +39,22 @@ resource "aws_acm_certificate" "app" {
   }
 }
 
+# One domain → one validation record. (Keying records on domain_validation_options with for_each fails at plan time,
+# because AWS only reveals those values after the certificate exists.)
 resource "aws_route53_record" "cert_validation" {
-  for_each = local.use_custom_domain ? {
-    for o in aws_acm_certificate.app[0].domain_validation_options : o.domain_name => o
-  } : {}
-  zone_id = var.route53_zone_id
-  name    = each.value.resource_record_name
-  type    = each.value.resource_record_type
-  records = [each.value.resource_record_value]
-  ttl     = 300
+  count           = local.use_custom_domain ? 1 : 0
+  zone_id         = var.route53_zone_id
+  name            = tolist(aws_acm_certificate.app[0].domain_validation_options)[0].resource_record_name
+  type            = tolist(aws_acm_certificate.app[0].domain_validation_options)[0].resource_record_type
+  records         = [tolist(aws_acm_certificate.app[0].domain_validation_options)[0].resource_record_value]
+  ttl             = 300
+  allow_overwrite = true
 }
 
 resource "aws_acm_certificate_validation" "app" {
   count                   = local.use_custom_domain ? 1 : 0
   certificate_arn         = aws_acm_certificate.app[0].arn
-  validation_record_fqdns = [for r in aws_route53_record.cert_validation : r.fqdn]
+  validation_record_fqdns = aws_route53_record.cert_validation[*].fqdn
 }
 
 resource "aws_route53_record" "app" {
