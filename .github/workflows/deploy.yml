@@ -38,7 +38,7 @@ jobs:
       SERVICE: ${{ vars.ECS_SERVICE }}
       FAMILY: ${{ vars.ECS_TASK_FAMILY }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
